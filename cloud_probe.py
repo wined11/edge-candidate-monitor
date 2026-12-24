@@ -18,6 +18,7 @@ import secrets
 import socket
 import ssl
 import time
+from public_pool import collect, shortlist
 
 
 NETWORKS = tuple(map(IPv4Network, (
@@ -84,10 +85,10 @@ def valid_endpoint(candidate):
 
 
 def read_list(settings):
-    _, data = get_url(settings.feed + '/ips.txt', limit=128)
+    _, data = get_url(settings.feed + '/ips.txt', limit=1024)
     lines = data.decode('ascii').strip().splitlines()
-    if not 2 <= len(lines) <= 4 or len(set(lines)) != len(lines) or not all(map(valid_endpoint, lines)):
-        raise ValueError('Expected two to four valid Cloudflare endpoints')
+    if not 2 <= len(lines) <= 20 or len(set(lines)) != len(lines) or not all(map(valid_endpoint, lines)):
+        raise ValueError('Expected two to twenty valid Cloudflare endpoints')
     return lines
 
 
@@ -221,6 +222,31 @@ def publish(settings, current, updated):
     print('Publishing accepted. Read-back is pending propagation.')
 
 
+def save_public_list(rows):
+    if not 15 <= len(rows) <= 20 or len(set(rows)) != len(rows) or not all(
+            valid_endpoint(s) and s.endswith(':443') for s in rows):
+        print('Insufficient independent candidates. Previous extended list retained.')
+        return
+    repo = os.environ['GITHUB_REPOSITORY']
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo):
+        raise ValueError('Invalid repo')
+    url = f'https://api.github.com/repos/{repo}/contents/preferred.txt'
+    headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+               'Content-Type': 'application/json'}
+    content = ('\n'.join(rows) + '\n').encode('ascii')
+    doc = dict(branch='monitor-state', message='Refresh public shortlist',
+               content=b64encode(content).decode('ascii'))
+    try:
+        entry = json.loads(get_url(url + '?ref=monitor-state', headers=headers)[1])
+        if b64decode(entry['content']) == content:
+            return
+        doc['sha'] = entry['sha']
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+    get_url(url, method='PUT', headers=headers, body=json.dumps(doc).encode())
+
+
 def run(mode):
     settings = Settings.from_environment()
     active = read_list(settings)
@@ -228,6 +254,16 @@ def run(mode):
     print('Cloud WebSocket probes (successes out of 3, median ms):', [measured[key] for key in [None, *active]])
     if measured[None][0] < 2:
         raise ValueError('Cloud baseline was unavailable; retaining current list')
+    if mode != 'verify-writer':
+        public = collect(get_url, UPSTREAM, valid_endpoint)
+        ranked = shortlist(settings, public, websocket_probe)
+        print('Public candidates checked:', len(public), 'shortlisted:', len(ranked))
+        if mode in ('monitor', 'shortlist'):
+            save_public_list(ranked)
+        if mode == 'shortlist':
+            if len(ranked) < 15:
+                raise ValueError('Insufficient public candidates')
+            return
     if mode in ('dry-run', 'verify-writer'):
         if not any(measured[key][0] == 3 for key in active):
             raise ValueError('No active endpoint passed all checks')
@@ -244,7 +280,7 @@ def run(mode):
     if not unhealthy:
         print('Current list retained.')
         return
-    pool = candidates(active)
+    pool = list(dict.fromkeys([key for key in ranked if key not in active] + candidates(active)))[:24]
     if not pool:
         print('No eligible alternatives. Current list retained.')
         return
@@ -268,7 +304,7 @@ def run(mode):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=('dry-run', 'verify-writer', 'monitor'))
+    parser.add_argument('mode', choices=('dry-run', 'verify-writer', 'monitor', 'shortlist'))
     try:
         run(parser.parse_args().mode)
     except (OSError, ValueError, KeyError, HTTPException) as exc:
