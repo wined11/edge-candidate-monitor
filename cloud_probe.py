@@ -263,8 +263,6 @@ def sync_pages(settings):
         raise ValueError('Invalid shortlist')
     current = read_list(settings)
     if current != rows:
-        publish(settings, current, rows)
-    if read_list(settings) != rows:
         raise ValueError('Pages read-back mismatch')
     print('Verified published addresses:', len(rows))
 
@@ -291,7 +289,7 @@ def run(mode):
     if mode in ('dry-run', 'verify-writer'):
         if not any(measured[key][0] == 3 for key in active):
             raise ValueError('No active endpoint passed all checks')
-        if mode == 'verify-writer':
+        if mode == 'verify-writer' and len(active) < 15:
             publish(settings, active, active)
         else:
             print('Read-only check completed.')
@@ -300,6 +298,9 @@ def run(mode):
     previous_sha, previous = github_state()
     state = track(active, measured, measured[None][1], previous, int(time.time()))
     github_state(previous_sha, state)
+    if len(active) >= 15:
+        print('Extended feed active. Pages reads the committed shortlist directly.')
+        return
     unhealthy = [key for key in active if state['endpoints'][fingerprint(key)]['streak'] >= 3]
     if not unhealthy:
         print('Current list retained.')
