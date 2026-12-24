@@ -15,6 +15,7 @@ on:
         options:
           - dry-run
           - shortlist
+          - sync-pages
           - verify-writer
           - monitor
       scheduler_time:

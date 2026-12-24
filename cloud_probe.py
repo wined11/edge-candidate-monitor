@@ -247,8 +247,32 @@ def save_public_list(rows):
     get_url(url, method='PUT', headers=headers, body=json.dumps(doc).encode())
 
 
+def sync_pages(settings):
+    # Use the committed list, including on retries after an interrupted run.
+    if settings.feed.rstrip('/') != 'https://jiaohan-preferred-ip.pages.dev':
+        raise ValueError('Unexpected Pages destination')
+    repo = os.environ['GITHUB_REPOSITORY']
+    if repo != 'wined11/edge-candidate-monitor':
+        raise ValueError('Unexpected source')
+    url = f'https://api.github.com/repos/{repo}/contents/preferred.txt?ref=monitor-state'
+    entry = json.loads(get_url(url, headers={
+        'Authorization': 'Bearer ' + os.environ['GH_TOKEN']})[1])
+    rows = b64decode(entry['content']).decode('ascii').splitlines()
+    if not (15 <= len(rows) <= 20 and len(set(rows)) == len(rows)
+            and all(valid_endpoint(s) and s.endswith(':443') for s in rows)):
+        raise ValueError('Invalid shortlist')
+    current = read_list(settings)
+    if current != rows:
+        publish(settings, current, rows)
+    if read_list(settings) != rows:
+        raise ValueError('Pages read-back mismatch')
+    print('Verified published addresses:', len(rows))
+
+
 def run(mode):
     settings = Settings.from_environment()
+    if mode == 'sync-pages':
+        return sync_pages(settings)
     active = read_list(settings)
     measured = measure(settings, [None, *active])
     print('Cloud WebSocket probes (successes out of 3, median ms):', [measured[key] for key in [None, *active]])
@@ -304,7 +328,7 @@ def run(mode):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=('dry-run', 'verify-writer', 'monitor', 'shortlist'))
+    parser.add_argument('mode', choices=('dry-run', 'verify-writer', 'monitor', 'shortlist', 'sync-pages'))
     try:
         run(parser.parse_args().mode)
     except (OSError, ValueError, KeyError, HTTPException) as exc:
